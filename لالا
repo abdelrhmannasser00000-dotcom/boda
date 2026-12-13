@@ -1,0 +1,568 @@
+{
+  "name": "kims-barista-exams",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "14.2.15",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "@supabase/supabase-js": "^2.45.0",
+    "resend": "^4.0.0"
+  }
+}
+import { Resend } from 'resend';
+
+const resend = new Resend(process.env.RESEND_API_KEY);
+
+export async function sendResultEmail({ baristaName, branch, examTitle, score, total, percentage, cheatWarnings }) {
+  if (!process.env.RESEND_API_KEY) return;
+  const to = process.env.RESULTS_EMAIL_TO || 'abdelrhmannasser00000@gmail.com';
+  const from = process.env.RESULTS_EMAIL_FROM || 'onboarding@resend.dev';
+
+  await resend.emails.send({
+    from,
+    to,
+    subject: `نتيجة اختبار باريستا: ${baristaName} - ${branch} (${percentage}%)`,
+    html: `
+      <div dir="rtl" style="font-family: Arial, sans-serif; line-height: 1.7; color: #111;">
+        <h2>نتيجة اختبار باريستا كيمس</h2>
+        <p><strong>الاسم:</strong> ${baristaName}</p>
+        <p><strong>الفرع:</strong> ${branch}</p>
+        <p><strong>الاختبار:</strong> ${examTitle}</p>
+        <p><strong>الدرجة:</strong> ${score} من ${total} (${percentage}%)</p>
+        <p><strong>تنبيهات الخروج من الشاشة:</strong> ${cheatWarnings}</p>
+      </div>
+    `,
+  });
+}
+
+import { createClient } from '@supabase/supabase-js';
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+export const supabaseAdmin = createClient(supabaseUrl || '', supabaseServiceKey || '', {
+  auth: { persistSession: false },
+});import { useState } from 'react';
+
+export default function AdminPage() {
+  const [passcode, setPasscode] = useState('');
+  const [authed, setAuthed] = useState(false);
+  const [exams, setExams] = useState([]);
+  const [results, setResults] = useState([]);
+  const [title, setTitle] = useState('اختبار باريستا اليومي');
+  const [branch, setBranch] = useState('الكل');
+  const [duration, setDuration] = useState(15);
+  const [rawQuestions, setRawQuestions] = useState(
+    'ما هي درجة حرارة تبخير الحليب المثالية؟ | 55-65 درجة | 85-95 درجة | 30-40 درجة | 1\nما هي نسبة استخلاص الإسبريسو القياسية؟ | 1:1 | 1:2 | 1:5 | 2'
+  );
+  const [msg, setMsg] = useState('');
+
+  async function loadData(code) {
+    const [exRes, resRes] = await Promise.all([
+      fetch('/api/admin-exams', { headers: { 'x-admin-passcode': code } }),
+      fetch('/api/admin-results', { headers: { 'x-admin-passcode': code } }),
+    ]);
+    if (!exRes.ok) {
+      setMsg('كلمة المرور غير صحيحة');
+      return;
+    }
+    const exData = await exRes.json();
+    const resData = await resRes.json();
+    setExams(exData.exams || []);
+    setResults(resData.results || []);
+    setAuthed(true);
+    setMsg('');
+  }
+
+  async function createExam(e) {
+    e.preventDefault();
+    const questions = rawQuestions
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line, idx) => {
+        const parts = line.split('|').map((p) => p.trim());
+        const question = parts[0];
+        const correctIndex = Math.max(0, Number(parts[parts.length - 1]) - 1);
+        const options = parts.slice(1, parts.length - 1);
+        return { id: idx + 1, question, options, correctIndex };
+      });
+
+    const res = await fetch('/api/admin-exams', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-admin-passcode': passcode },
+      body: JSON.stringify({ title, branch, duration_minutes: duration, questions, is_active: true }),
+    });
+    if (res.ok) {
+      setMsg('تم نشر الاختبار وتفعيله بنجاح');
+      loadData(passcode);
+    }
+  }
+
+  async function toggleExam(id, is_active) {
+    await fetch('/api/admin-exams', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'x-admin-passcode': passcode },
+      body: JSON.stringify({ id, is_active }),
+    });
+    loadData(passcode);
+  }
+
+  if (!authed) {
+    return (
+      <div dir="rtl" style={{ maxWidth: 400, margin: '60px auto', padding: 20, fontFamily: 'Tahoma, Arial' }}>
+        <h2>لوحة تحكم الهيد عبدالرحمن ناصر</h2>
+        <input
+          type="password"
+          placeholder="أدخل ADMIN_PASSCODE"
+          value={passcode}
+          onChange={(e) => setPasscode(e.target.value)}
+          style={{ width: '100%', padding: 10, marginBottom: 12, boxSizing: 'border-box' }}
+        />
+        <button onClick={() => loadData(passcode)} style={{ width: '100%', padding: 10, background: '#3b2416', color: '#fff', border: 'none', borderRadius: 6 }}>
+          دخول
+        </button>
+        {msg && <p style={{ color: 'red' }}>{msg}</p>}
+      </div>
+    );
+  }
+
+  return (
+    <div dir="rtl" style={{ maxWidth: 900, margin: '20px auto', padding: 20, fontFamily: 'Tahoma, Arial' }}>
+      <h1>إدارة اختبارات باريستا كيمس</h1>
+      {msg && <p style={{ color: 'green', fontWeight: 'bold' }}>{msg}</p>}
+
+      <form onSubmit={createExam} style={{ background: '#f8f5f2', padding: 16, borderRadius: 10, marginBottom: 24 }}>
+        <h3>إنشاء وتفعيل اختبار جديد</h3>
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="عنوان الاختبار" style={{ width: '100%', padding: 8, marginBottom: 8, boxSizing: 'border-box' }} />
+        <div style={{ display: 'flex', gap: 10, marginBottom: 8 }}>
+          <select value={branch} onChange={(e) => setBranch(e.target.value)} style={{ padding: 8 }}>
+            <option value="الكل">كل الفروع</option>
+            <option value="سيدي جابر">سيدي جابر</option>
+            <option value="سموحة">سموحة</option>
+          </select>
+          <input type="number" value={duration} onChange={(e) => setDuration(e.target.value)} placeholder="المدة بالدقائق" style={{ padding: 8, width: 120 }} />
+        </div>
+        <p style={{ fontSize: 13, color: '#555' }}>صيغة كل سطر: السؤال | اختيار 1 | اختيار 2 | اختيار 3 | رقم الإجابة الصحيحة (1 أو 2 أو 3)</p>
+        <textarea rows={6} value={rawQuestions} onChange={(e) => setRawQuestions(e.target.value)} style={{ width: '100%', padding: 8, boxSizing: 'border-box' }} />
+        <button type="submit" style={{ marginTop: 10, padding: '10px 20px', background: '#3b2416', color: '#fff', border: 'none', borderRadius: 6 }}>
+          نشر وتفعيل الاختبار
+        </button>
+      </form>
+
+      <h3>الاختبارات السابقة</h3>
+      {exams.map((ex) => (
+        <div key={ex.id} style={{ border: '1px solid #ddd', padding: 10, borderRadius: 8, marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
+          <span>{ex.title} ({ex.branch}) — {ex.is_active ? 'نشط حالياً' : 'متوقف'}</span>
+          <button onClick={() => toggleExam(ex.id, !ex.is_active)}>{ex.is_active ? 'إيقاف' : 'تفعيل'}</button>
+        </div>
+      ))}
+
+      <h3 style={{ marginTop: 24 }}>نتائج الباريستا</h3>
+      <table border="1" cellPadding="8" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'right' }}>
+        <thead>
+          <tr>
+            <th>الاسم</th>
+            <th>الفرع</th>
+            <th>الدرجة</th>
+            <th>النسبة</th>
+            <th>تنبيهات الخروج</th>
+          </tr>
+        </thead>
+        <tbody>
+          {results.map((r) => (
+            <tr key={r.id}>
+              <td>{r.barista_name}</td>
+              <td>{r.branch}</td>
+              <td>{r.score}/{r.total}</td>
+              <td>{r.percentage}%</td>
+              <td>{r.cheat_warnings}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+import { useEffect, useState } from 'react';
+
+export default function Home() {
+  const [branch, setBranch] = useState('سيدي جابر');
+  const [baristaName, setBaristaName] = useState('');
+  const [exam, setExam] = useState(null);
+  const [attemptId, setAttemptId] = useState(null);
+  const [answers, setAnswers] = useState({});
+  const [timeLeft, setTimeLeft] = useState(0);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setExam(null);
+    setError('');
+    fetch(`/api/exam-active?branch=${encodeURIComponent(branch)}`)
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (ok) setExam(d);
+        else setError(d.error || 'لا يوجد اختبار متاح');
+      })
+      .catch(() => setError('تعذر الاتصال بالخادم'));
+  }, [branch]);
+
+  useEffect(() => {
+    if (!attemptId || result) return;
+    const onVis = () => {
+      if (document.hidden) {
+        fetch('/api/attempt-cheat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ attemptId }),
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [attemptId, result]);
+
+  useEffect(() => {
+    if (!attemptId || result) return;
+    if (timeLeft <= 0) {
+      submitExam();
+      return;
+    }
+    const timer = setInterval(() => setTimeLeft((t) => t - 1), 1000);
+    return () => clearInterval(timer);
+  }, [attemptId, timeLeft, result]);
+
+  async function startExam(e) {
+    e.preventDefault();
+    if (!exam || !baristaName.trim()) return;
+    setLoading(true);
+    setError('');
+    const res = await fetch('/api/attempt-start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ examId: exam.id, baristaName, branch }),
+    });
+    const data = await res.json();
+    setLoading(false);
+    if (!res.ok) {
+      setError(data.error || 'تعذر بدء الاختبار');
+      return;
+    }
+    setAttemptId(data.attemptId);
+    setTimeLeft((exam.duration_minutes || 15) * 60);
+  }
+
+  async function submitExam() {
+    if (!attemptId || loading) return;
+    setLoading(true);
+    const res = await fetch('/api/attempt-submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ attemptId, answers }),
+    });
+    const data = await res.json();
+    setLoading(false);
+    if (res.ok) setResult(data);
+    else setError(data.error || 'حدث خطأ أثناء التسليم');
+  }
+
+  const mins = Math.floor(timeLeft / 60);
+  const secs = String(timeLeft % 60).padStart(2, '0');
+
+  return (
+    <div dir="rtl" style={{ maxWidth: 680, margin: '30px auto', padding: 20, fontFamily: 'Tahoma, Arial, sans-serif' }}>
+      <h1 style={{ textAlign: 'center', color: '#3b2416' }}>اختبارات باريستا — الهيد عبدالرحمن ناصر</h1>
+
+      {!attemptId && !result && (
+        <form onSubmit={startExam} style={{ background: '#f8f5f2', padding: 20, borderRadius: 12 }}>
+          <label style={{ display: 'block', marginBottom: 8 }}>اختر الفرع:</label>
+          <select value={branch} onChange={(e) => setBranch(e.target.value)} style={{ width: '100%', padding: 10, marginBottom: 16 }}>
+            <option value="سيدي جابر">سيدي جابر</option>
+            <option value="سموحة">سموحة</option>
+          </select>
+
+          <label style={{ display: 'block', marginBottom: 8 }}>اسم الباريستا الثلاثي:</label>
+          <input
+            required
+            value={baristaName}
+            onChange={(e) => setBaristaName(e.target.value)}
+            placeholder="اكتب اسمك بالكامل"
+            style={{ width: '100%', padding: 10, marginBottom: 16, boxSizing: 'border-box' }}
+          />
+
+          {error && <p style={{ color: '#b91c1c' }}>{error}</p>}
+          {exam && (
+            <div style={{ marginBottom: 16, fontSize: 14, color: '#444' }}>
+              الاختبار المتاح: <strong>{exam.title}</strong> ({exam.questions.length} سؤال — {exam.duration_minutes} دقيقة)
+            </div>
+          )}
+
+          <button disabled={!exam || loading} type="submit" style={{ width: '100%', padding: 12, background: '#3b2416', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer' }}>
+            {loading ? 'جاري البدء...' : 'ابدأ الاختبار الآن'}
+          </button>
+        </form>
+      )}
+
+      {attemptId && !result && exam && (
+        <div>
+          <div style={{ position: 'sticky', top: 10, background: '#3b2416', color: '#fff', padding: '10px 16px', borderRadius: 8, display: 'flex', justifyContent: 'space-between', marginBottom: 20 }}>
+            <span>{baristaName} ({branch})</span>
+            <strong>الوقت المتبقي: {mins}:{secs}</strong>
+          </div>
+
+          {exam.questions.map((q, idx) => (
+            <div key={q.id} style={{ background: '#fff', border: '1px solid #ddd', borderRadius: 10, padding: 16, marginBottom: 14 }}>
+              <p style={{ fontWeight: 'bold' }}>{idx + 1}. {q.question}</p>
+              {(q.options || []).map((opt, optIdx) => (
+                <label key={optIdx} style={{ display: 'block', padding: '6px 0', cursor: 'pointer' }}>
+                  <input
+                    type="radio"
+                    name={`q-${q.id}`}
+                    checked={answers[String(q.id)] === optIdx}
+                    onChange={() => setAnswers({ ...answers, [String(q.id)]: optIdx })}
+                    style={{ marginLeft: 8 }}
+                  />
+                  {opt}
+                </label>
+              ))}
+            </div>
+          ))}
+
+          <button onClick={submitExam} disabled={loading} style={{ width: '100%', padding: 14, background: '#15803d', color: '#fff', border: 'none', borderRadius: 8, fontSize: 16, cursor: 'pointer' }}>
+            {loading ? 'جاري التسليم...' : 'تسليم الإجابات'}
+          </button>
+        </div>
+      )}
+
+      {result && (
+        <div style={{ background: '#ecfdf5', border: '1px solid #10b981', padding: 24, borderRadius: 12, textAlign: 'center' }}>
+          <h2>تم تسليم الاختبار بنجاح</h2>
+          <p style={{ fontSize: 20 }}>الدرجة: <strong>{result.score} / {result.total} ({result.percentage}%)</strong></p>
+          <p>تم إرسال نتيجتك إلى الهيد عبدالرحمن ناصر.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+import { supabaseAdmin } from '../../lib/supabase';
+
+export default async function handler(req, res) {
+  const passcode = req.headers['x-admin-passcode'];
+  if (!passcode || passcode !== process.env.ADMIN_PASSCODE) {
+    return res.status(401).json({ error: 'كلمة مرور الأدمن غير صحيحة' });
+  }
+
+  if (req.method === 'GET') {
+    const { data, error } = await supabaseAdmin.from('exams').select('*').order('created_at', { ascending: false });
+    if (error) return res.status(500).json({ error: error.message });
+    return res.status(200).json({ exams: data });
+  }
+
+  if (req.method === 'POST') {
+    const { title, branch, duration_minutes, questions, is_active } = req.body || {};
+    if (is_active) {
+      await supabaseAdmin.from('exams').update({ is_active: false }).neq('id', '00000000-0000-0000-0000-000000000000');
+    }
+    const { data, error } = await supabaseAdmin
+      .from('exams')
+      .insert({
+        title: title || 'اختبار باريستا اليومي',
+        branch: branch || 'الكل',
+        duration_minutes: Number(duration_minutes) || 15,
+        questions: questions || [],
+        is_active: Boolean(is_active),
+      })
+      .select()
+      .single();
+    if (error) return res.status(500).json({ error: error.message });
+    return res.status(200).json({ exam: data });
+  }
+
+  if (req.method === 'PATCH') {
+    const { id, is_active } = req.body || {};
+    if (is_active) {
+      await supabaseAdmin.from('exams').update({ is_active: false }).neq('id', id);
+    }
+    const { data, error } = await supabaseAdmin.from('exams').update({ is_active: Boolean(is_active) }).eq('id', id).select().single();
+    if (error) return res.status(500).json({ error: error.message });
+    return res.status(200).json({ exam: data });
+  }
+
+  return res.status(405).json({ error: 'Method not allowed' });
+}
+
+import { supabaseAdmin } from '../../lib/supabase';
+
+export default async function handler(req, res) {
+  const passcode = req.headers['x-admin-passcode'];
+  if (!passcode || passcode !== process.env.ADMIN_PASSCODE) {
+    return res.status(401).json({ error: 'كلمة مرور الأدمن غير صحيحة' });
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from('attempts')
+    .select('*, exams(title)')
+    .order('started_at', { ascending: false })
+    .limit(200);
+
+  if (error) return res.status(500).json({ error: error.message });
+  return res.status(200).json({ results: data });
+}
+
+import { supabaseAdmin } from '../../lib/supabase';
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  const { attemptId } = req.body || {};
+  if (!attemptId) return res.status(400).json({ error: 'attemptId مطلوب' });
+
+  const { data: current } = await supabaseAdmin.from('attempts').select('cheat_warnings').eq('id', attemptId).single();
+  const nextWarnings = (current?.cheat_warnings || 0) + 1;
+
+  await supabaseAdmin.from('attempts').update({ cheat_warnings: nextWarnings }).eq('id', attemptId);
+  return res.status(200).json({ cheat_warnings: nextWarnings });
+}
+
+import { supabaseAdmin } from '../../lib/supabase';
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  const { examId, baristaName, branch } = req.body || {};
+
+  if (!examId || !baristaName || !branch) {
+    return res.status(400).json({ error: 'الاسم والفرع والاختبار مطلوبون' });
+  }
+
+  const cleanName = baristaName.trim();
+  const { data: existing } = await supabaseAdmin
+    .from('attempts')
+    .select('id, status')
+    .eq('exam_id', examId)
+    .ilike('barista_name', cleanName)
+    .eq('branch', branch)
+    .maybeSingle();
+
+  if (existing) {
+    return res.status(409).json({ error: 'لقد قمت بدخول هذا الاختبار مسبقاً ولا يُسمح بالإعادة.' });
+  }
+
+  const { data: exam } = await supabaseAdmin.from('exams').select('*').eq('id', examId).single();
+  if (!exam) return res.status(404).json({ error: 'الاختبار غير موجود' });
+
+  const { data: attempt, error } = await supabaseAdmin
+    .from('attempts')
+    .insert({
+      exam_id: examId,
+      barista_name: cleanName,
+      branch,
+      total: (exam.questions || []).length,
+      status: 'in_progress',
+    })
+    .select()
+    .single();
+
+  if (error) return res.status(500).json({ error: error.message });
+  return res.status(200).json({ attemptId: attempt.id });
+}
+
+import { supabaseAdmin } from '../../lib/supabase';
+import { sendResultEmail } from '../../lib/email';
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  const { attemptId, answers } = req.body || {};
+  if (!attemptId) return res.status(400).json({ error: 'attemptId مطلوب' });
+
+  const { data: attempt } = await supabaseAdmin.from('attempts').select('*').eq('id', attemptId).single();
+  if (!attempt) return res.status(404).json({ error: 'المحاولة غير موجودة' });
+  if (attempt.status === 'submitted') return res.status(400).json({ error: 'تم تسليم الاختبار بالفعل' });
+
+  const { data: exam } = await supabaseAdmin.from('exams').select('*').eq('id', attempt.exam_id).single();
+  const questions = exam?.questions || [];
+
+  let score = 0;
+  questions.forEach((q, idx) => {
+    const key = String(q.id ?? idx);
+    if (answers && answers[key] === q.correctIndex) score += 1;
+  });
+
+  const total = questions.length;
+  const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
+
+  const { error } = await supabaseAdmin
+    .from('attempts')
+    .update({
+      answers: answers || {},
+      score,
+      total,
+      percentage,
+      status: 'submitted',
+      submitted_at: new Date().toISOString(),
+    })
+    .eq('id', attemptId);
+
+  if (error) return res.status(500).json({ error: error.message });
+
+  try {
+    await sendResultEmail({
+      baristaName: attempt.barista_name,
+      branch: attempt.branch,
+      examTitle: exam?.title || 'اختبار باريستا',
+      score,
+      total,
+      percentage,
+      cheatWarnings: attempt.cheat_warnings || 0,
+    });
+  } catch (e) {
+    console.error('Email error:', e);
+  }
+
+  return res.status(200).json({ score, total, percentage });
+}
+
+import { supabaseAdmin } from '../../lib/supabase';
+
+export default async function handler(req, res) {
+  if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
+  const { branch } = req.query;
+
+  let query = supabaseAdmin.from('exams').select('*').eq('is_active', true).order('created_at', { ascending: false }).limit(1);
+  if (branch && branch !== 'الكل') {
+    query = supabaseAdmin
+      .from('exams')
+      .select('*')
+      .eq('is_active', true)
+      .in('branch', [branch, 'الكل'])
+      .order('created_at', { ascending: false })
+      .limit(1);
+  }
+
+  const { data, error } = await query;
+  if (error) return res.status(500).json({ error: error.message });
+  if (!data || data.length === 0) return res.status(404).json({ error: 'لا يوجد اختبار نشط حالياً' });
+
+  const exam = data[0];
+  const safeQuestions = (exam.questions || []).map((q, idx) => ({
+    id: q.id || idx,
+    question: q.question,
+    options: q.options,
+  }));
+
+  return res.status(200).json({
+    id: exam.id,
+    title: exam.title,
+    branch: exam.branch,
+    duration_minutes: exam.duration_minutes,
+    questions: safeQuestions,
+  });
+}
